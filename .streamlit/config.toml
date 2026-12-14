@@ -1,0 +1,13 @@
+[theme]
+# Light base keeps native Streamlit widgets (inputs, grids, radios) consistent
+# with the default Navy Blue identity: deep navy sidebar, light work surface.
+# Runtime theme switching is handled by pybi/ui/theme.py through CSS variables.
+base = "light"
+primaryColor = "#2563EB"
+backgroundColor = "#F3F6FB"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#102A43"
+font = "sans serif"
+
+[browser]
+gatherUsageStats = false

@@ -1,0 +1,1 @@
+"""PyBI Studio application package."""

@@ -1,0 +1,11 @@
+student_id,programme,study_year,credits,gpa,enrolled_on,passed,scholarship
+S001,Engineering,1,30,3.50,2023-09-01,true,yes
+S002,Arts,1,24,3.10,2023-09-01,true,no
+S003,Engineering,2,30,2.40,2022-09-02,false,no
+S004,Science,1,18,3.90,2023-09-03,true,yes
+S005,Arts,2,27,3.30,2022-09-04,true,no
+S006,Science,3,15,,2021-09-05,false,no
+S007,Engineering,3,30,3.75,2021-09-06,true,yes
+S008,Arts,1,24,2.95,2023-09-07,true,no
+S009,Science,2,21,3.60,2022-09-08,true,yes
+S010,Engineering,1,30,3.05,2023-09-09,false,no

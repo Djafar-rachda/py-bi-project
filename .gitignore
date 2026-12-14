@@ -1,0 +1,44 @@
+# Python caches and bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Packaging / build artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Test and coverage caches
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS / editor temporary files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Streamlit local secrets (the shared theme config is tracked)
+.streamlit/secrets.toml
+.streamlit/secrets.*
+
+# Local SQLite project workspace
+.pybi/
+
+# IDE settings (optional/local)
+.vscode/
+.idea/

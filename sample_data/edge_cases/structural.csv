@@ -1,0 +1,6 @@
+id,value,value,description
+1,alpha,"contains, comma","line one
+line two"
+2,beta,"quote ""inside""",café ☕
+3,gamma,plain, padded 
+4,delta,semi;colon,日本語

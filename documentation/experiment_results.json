@@ -1,0 +1,295 @@
+[
+  {
+    "name": "Sales \u2014 profit regression",
+    "file": "sample_data/sales_large.csv",
+    "rows": 60180,
+    "columns": 23,
+    "target": "profit",
+    "task": "Regression",
+    "model": "Linear Regression",
+    "split": "Random split",
+    "test_size": 0.2,
+    "random_state": 42,
+    "cv_folds": 5,
+    "ok": true,
+    "error": "",
+    "seconds": 11.73,
+    "train_rows": 48144,
+    "test_rows": 12036,
+    "feature_count": 20,
+    "classes": [],
+    "metrics": {
+      "MAE": 13.694771037454183,
+      "MSE": 4290.505143708155,
+      "RMSE": 65.50194763293803,
+      "R\u00b2": 0.9370629172502005
+    },
+    "cv_scores": [
+      0.9649925060473039,
+      0.9583212801930853,
+      0.9626383415323645,
+      0.9799714526257755,
+      0.9598020417978358
+    ],
+    "cv_mean": 0.965145124439273,
+    "cv_std": 0.00776196679739446,
+    "warnings": [
+      "Cross-validation used a reproducible sample: Training used a reproducible sample of 10,000 of 48,144 training rows for responsiveness."
+    ],
+    "top_importances": [
+      [
+        "revenue",
+        666.8602398855459
+      ],
+      [
+        "cost",
+        -477.3173199229485
+      ],
+      [
+        "sku_NOV-6674",
+        -46.86430746756312
+      ],
+      [
+        "sku_NOV-7734",
+        30.007436352042102
+      ],
+      [
+        "sku_NOV-5246",
+        -16.303006852370192
+      ]
+    ]
+  },
+  {
+    "name": "Sales \u2014 returned classification",
+    "file": "sample_data/sales_large.csv",
+    "rows": 60180,
+    "columns": 23,
+    "target": "returned",
+    "task": "Classification",
+    "model": "Logistic Regression",
+    "split": "Stratified split",
+    "test_size": 0.2,
+    "random_state": 42,
+    "cv_folds": 5,
+    "ok": true,
+    "error": "",
+    "seconds": 16.66,
+    "train_rows": 48144,
+    "test_rows": 12036,
+    "feature_count": 20,
+    "classes": [
+      "False",
+      "True"
+    ],
+    "metrics": {
+      "Accuracy": 0.7771684945164506,
+      "Balanced accuracy": 0.5010289481685363,
+      "Precision (weighted)": 0.8062393900656661,
+      "Recall (weighted)": 0.7771684945164506,
+      "F1 (weighted)": 0.7910505671811316,
+      "ROC-AUC": 0.5136029899416628
+    },
+    "cv_scores": [
+      0.7771216411171399,
+      0.7005689571319391,
+      0.8353983696941613,
+      0.6224265196862838,
+      0.8331127872531569
+    ],
+    "cv_mean": 0.7537256549765361,
+    "cv_std": 0.08195757283089018,
+    "warnings": [
+      "Cross-validation used a reproducible sample: Training used a reproducible sample of 10,000 of 48,144 training rows for responsiveness."
+    ],
+    "top_importances": [
+      [
+        "sku_OAK-9164",
+        1.8804039410372393
+      ],
+      [
+        "sku_OLI-8450",
+        1.856954102499721
+      ],
+      [
+        "sku_OAK-5758",
+        1.6569095621361547
+      ],
+      [
+        "sku_SEA-4848",
+        0.8495776530116615
+      ],
+      [
+        "sku_SEA-4678",
+        0.8267992865380273
+      ]
+    ]
+  },
+  {
+    "name": "Education \u2014 passed classification",
+    "file": "sample_data/education_large.csv",
+    "rows": 8060,
+    "columns": 20,
+    "target": "passed",
+    "task": "Classification",
+    "model": "Logistic Regression",
+    "split": "Stratified split",
+    "test_size": 0.2,
+    "random_state": 42,
+    "cv_folds": 5,
+    "ok": true,
+    "error": "",
+    "seconds": 2.37,
+    "train_rows": 6448,
+    "test_rows": 1612,
+    "feature_count": 18,
+    "classes": [
+      "False",
+      "True"
+    ],
+    "metrics": {
+      "Accuracy": 0.9447890818858561,
+      "Balanced accuracy": 0.9602019963555077,
+      "Precision (weighted)": 0.9710805088401661,
+      "Recall (weighted)": 0.9447890818858561,
+      "F1 (weighted)": 0.9529185417019422,
+      "ROC-AUC": 0.9842047407910172
+    },
+    "cv_scores": [
+      0.9551990739270333,
+      0.9443755558250465,
+      0.9534342877725878,
+      0.9467142281030873,
+      0.9503677095488433
+    ],
+    "cv_mean": 0.9500181710353196,
+    "cv_std": 0.004034573851575917,
+    "warnings": [],
+    "top_importances": [
+      [
+        "final_grade",
+        2.9955621450379533
+      ],
+      [
+        "assignment_score",
+        2.3825642099634283
+      ],
+      [
+        "attendance_rate",
+        1.136460345891131
+      ],
+      [
+        "exam_score",
+        0.956642917897356
+      ],
+      [
+        "department_STEM",
+        0.5861491909704275
+      ]
+    ]
+  },
+  {
+    "name": "Sensors \u2014 status random forest",
+    "file": "sample_data/industrial_sensors_large.csv",
+    "rows": 12090,
+    "columns": 19,
+    "target": "status",
+    "task": "Classification",
+    "model": "Random Forest",
+    "split": "Stratified split",
+    "test_size": 0.2,
+    "random_state": 42,
+    "cv_folds": 3,
+    "ok": true,
+    "error": "",
+    "seconds": 15.64,
+    "train_rows": 9672,
+    "test_rows": 2418,
+    "feature_count": 16,
+    "classes": [
+      "fault",
+      "maintenance",
+      "ok",
+      "warning"
+    ],
+    "metrics": {
+      "Accuracy": 0.9855252274607114,
+      "Balanced accuracy": 0.6817170111287758,
+      "Precision (weighted)": 0.9757511847103071,
+      "Recall (weighted)": 0.9855252274607114,
+      "F1 (weighted)": 0.9804785805324034,
+      "ROC-AUC": 0.9570466740884527
+    },
+    "cv_scores": [
+      0.9791736399049814,
+      0.9823360189481521,
+      0.9810418030009626
+    ],
+    "cv_mean": 0.9808504872846987,
+    "cv_std": 0.0012981041510958793,
+    "warnings": [],
+    "top_importances": [
+      [
+        "vibration_mm_s",
+        0.35813795664572073
+      ],
+      [
+        "quality_score",
+        0.17009770942545374
+      ],
+      [
+        "temperature_c",
+        0.05977915229350023
+      ],
+      [
+        "recorded_at",
+        0.04507836395198058
+      ],
+      [
+        "humidity_pct",
+        0.04385528359351182
+      ]
+    ]
+  },
+  {
+    "name": "Education \u2014 passed calibrated SVC",
+    "file": "sample_data/education_large.csv",
+    "rows": 8060,
+    "columns": 20,
+    "target": "passed",
+    "task": "Classification",
+    "model": "Support Vector Classifier (SVC)",
+    "split": "Stratified split",
+    "test_size": 0.2,
+    "random_state": 42,
+    "cv_folds": 3,
+    "ok": true,
+    "error": "",
+    "seconds": 10.96,
+    "train_rows": 6000,
+    "test_rows": 1612,
+    "feature_count": 18,
+    "classes": [
+      "False",
+      "True"
+    ],
+    "metrics": {
+      "Accuracy": 0.9919354838709677,
+      "Balanced accuracy": 0.9639940389680333,
+      "Precision (weighted)": 0.9919812875908421,
+      "Recall (weighted)": 0.9919354838709677,
+      "F1 (weighted)": 0.9919566862296525,
+      "ROC-AUC": 0.9989671479265495
+    },
+    "cv_scores": [
+      0.9889519810508182,
+      0.9837390991638947,
+      0.9859394815616221
+    ],
+    "cv_mean": 0.9862101872587784,
+    "cv_std": 0.0021367413776758825,
+    "warnings": [
+      "Training used a reproducible sample of 6,000 of 6,448 training rows for responsiveness."
+    ],
+    "top_importances": []
+  }
+]
