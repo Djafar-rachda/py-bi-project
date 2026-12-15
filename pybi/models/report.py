@@ -22,10 +22,26 @@ class SectionKind(str, Enum):
     CLEANING = "Cleaning summary"
     STATISTICS = "Descriptive statistics"
     VISUALIZATION = "Visualization"
+    DASHBOARD = "Dashboard"
     CUSTOM = "Custom text"
 
     def __str__(self) -> str:  # pragma: no cover
         return self.value
+
+
+@dataclass(frozen=True)
+class ReportChart:
+    """One chart embedded in a generated report.
+
+    ``source`` records where the chart came from so the report can avoid
+    duplicating workspace charts inside the Dashboard section. ``id`` is a
+    stable report-side identifier; it is not a workspace or dashboard id.
+    """
+
+    id: str
+    title: str
+    spec: ChartSpec
+    source: str = "workspace"
 
 
 @dataclass(frozen=True)
@@ -38,6 +54,9 @@ class ReportSection:
     enabled: bool = True
     text: str = ""
     chart: ChartSpec | None = None
+    charts: tuple[ReportChart, ...] = ()
+    context: dict[str, Any] = field(default_factory=dict)
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

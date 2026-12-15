@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
@@ -60,9 +61,14 @@ def _selectbox(app: AppTest, key: str):
     return [widget for widget in app.selectbox if widget.key == key][0]
 
 
+def _missing_action_key(app: AppTest, column: str) -> str:
+    digest = hashlib.sha1(column.encode("utf-8")).hexdigest()[:10]
+    return f"{_prefix(app)}_missing_action_{digest}"
+
+
 def _preview_and_apply_missing_rows(app: AppTest) -> None:
-    _selectbox(app, _prefix(app) + "_missing_strategy").set_value("Remove rows").run()
-    _button(app, _prefix(app) + "_missing_preview").click().run()
+    _selectbox(app, _missing_action_key(app, "score")).set_value("Remove rows").run()
+    _button(app, _prefix(app) + "_missing_plan_preview").click().run()
     assert app.session_state["cleaning_preview"] is not None
     _button(app, "cleaning_apply_operation").click().run()
 
@@ -87,7 +93,7 @@ def test_cleaning_page_renders_status_and_all_sections():
     assert len(session.working_dataframe) == 4
     assert session.history == ()
     labels = [button.label for button in app.button]
-    assert "Preview missing-value operation" in labels
+    assert "Preview missing-value plan" in labels
     assert "Preview duplicate removal" in labels
     assert "Preview type conversion" in labels
     assert "Preview rename" in labels
@@ -108,7 +114,9 @@ def test_ui_preview_apply_history_and_reset():
     assert not app.exception
     session = app.session_state["cleaning_session"]
     assert len(session.working_dataframe) == 3
-    assert [record.operation_name for record in session.history] == ["Missing values"]
+    assert [record.operation_name for record in session.history] == [
+        "Missing values by column"
+    ]
     assert any("Applied:" in success.value for success in app.success)
 
     [checkbox for checkbox in app.checkbox if checkbox.key == "cleaning_reset_confirm"][
@@ -128,8 +136,8 @@ def test_ui_cancel_preview_does_not_change_working_data():
     _upload_and_load(app, "measurements.csv", CSV_CONTENT)
     _go_to_cleaning(app)
 
-    _selectbox(app, _prefix(app) + "_missing_strategy").set_value("Remove rows").run()
-    _button(app, _prefix(app) + "_missing_preview").click().run()
+    _selectbox(app, _missing_action_key(app, "score")).set_value("Remove rows").run()
+    _button(app, _prefix(app) + "_missing_plan_preview").click().run()
     _button(app, "cleaning_cancel_preview").click().run()
 
     assert not app.exception

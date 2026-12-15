@@ -20,18 +20,25 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-The principal dependencies are listed in Table A.1. Exact pinned versions are defined by `requirements.txt`; the versions below are those of the verified environment.
+The declared dependencies are listed in Table A.1. `requirements.txt` specifies package names rather than exact pins; the versions below are those observed in the verified environment on 15 December 2026.
 
-*Table A.1 — Verified runtime environment.*
+*Table A.1 — Verified runtime and documentation-build environment.*
 
-| Component | Version |
-|---|---|
-| Python | 3.14.8 |
-| Streamlit | 1.67.0 |
-| pandas | 3.1.1 |
-| scikit-learn | 1.9.1 |
-| Plotly | 7.1.0 |
-| pytest | installed with the development dependencies |
+| Component | Version | Role |
+|---|---|---|
+| Python | 3.14.8 | Interpreter used for verification; project declares 3.11+ |
+| Streamlit | 1.67.0 | Reactive UI and `AppTest` smoke layer |
+| pandas | 3.1.1 | DataFrame operations, I/O and statistics |
+| NumPy | 2.5.5 | Numerical primitives |
+| Plotly | 7.1.0 | Interactive charts and HTML exports |
+| matplotlib | 3.11.2 | Report figure generation and chart images in report PDFs |
+| ReportLab | 5.1.3 | Paginated report PDF rendering |
+| scikit-learn | 1.9.1 | Estimators, pipelines, splitters and metrics |
+| joblib | 1.6.0 | Model-bundle persistence |
+| openpyxl | 3.1.5 | XLSX reading and writing |
+| pytest | 9.2.0 | Automated verification suite |
+| python-docx | 1.2.0 | DOCX report rendering |
+| Pillow | 13.0.0 | Image inspection during report rendering |
 
 ## A.3 Launch
 
@@ -50,7 +57,7 @@ Run the same checks that produced the reported evidence:
 .venv/bin/python -m pytest -q
 ```
 
-Expected outcome at the time of writing: compile exit code 0 and `583 passed`. The complete log is in `documentation/test_run.log`. To reproduce the illustrative ML runs:
+Expected outcome for the verification recorded in this report: compile exit code 0 and `608 passed in 234.55s (0:03:54)`. The complete log, including the compile result, is in `documentation/test_run_updated.log`; the earlier 583-case log is retained as `documentation/test_run.log`. To reproduce the illustrative ML runs:
 
 ```bash
 .venv/bin/python documentation/run_experiments.py
@@ -66,7 +73,7 @@ The results are written to `documentation/experiment_results.json`.
 4. Open **Data Explorer**, switch the source to the working dataset, add a filter and inspect a column summary.
 5. Open **Data Visualization**, build a bar chart, then a second chart, and reorder them.
 6. Open **Dashboard & KPIs**, add two KPI cards and a date analysis, then apply a shared filter.
-7. Open **Report Builder**, choose the *Full report* template and export HTML.
+7. Open **Report Builder**, review the automatically collected sections, edit or reorder one section if needed, then export HTML and PDF.
 8. Open **Machine Learning Studio**, load `sample_data/education_large.csv`, select the `passed` target and train Logistic Regression.
 
 ## A.6 Troubleshooting
@@ -109,8 +116,8 @@ Use `sample_data/imperfect_audit.csv` for the BI part and `sample_data/education
 4. **Explorer.** Switch the source to *Working dataset*. Apply a categorical filter, a numeric range and a search term. Show that the matching count and the column summary refer to the filtered subset.
 5. **Visualization.** Create a bar chart with Count aggregation and a second chart with a numeric measure. Duplicate, reorder and delete one chart. Mention the 5,000-point and 200-category caps and the warning they produce.
 6. **Dashboard.** Add a Count KPI and a Mean KPI. Enable date analysis by month. Apply a shared filter and show that every tile changes together. Export the dashboard HTML if time permits.
-7. **Report.** Choose *Full report*, disable one section, reorder another, and export HTML. Explain why the PDF is textual and the HTML is visual.
-8. **ML.** Load the education file. Select `passed`, keep the suggested features, choose Logistic Regression and a stratified split, and train. Show the split summary, the warnings (if any), accuracy, balanced accuracy, ROC-AUC, the confusion matrix and the classification report. Then explain that grade-derived features make the score optimistic.
+7. **Report.** Open Report Builder and show that sections were collected from the dataset, cleaning summary, charts and dashboard context. Edit a section note, reorder or remove a section if needed, regenerate, and export HTML and PDF. Explain that HTML is interactive while PDF is a printable, paginated report with chart images.
+8. **ML.** Load the education file. Select `passed`, keep the suggested features and choose Logistic Regression; point out that split, CV and tuning settings are configured automatically from the data. Train, then show the recorded configuration, warnings (if any), accuracy, balanced accuracy, ROC-AUC, the confusion matrix and the classification report. Then explain that grade-derived features make the score optimistic.
 9. **Comparison.** Compare Logistic Regression with the calibrated SVC. Point out the SVC training cap warning and the test row count.
 10. **Close.** State one limitation you consider most important and the first step you would take to address it.
 
@@ -131,7 +138,7 @@ Use `sample_data/imperfect_audit.csv` for the BI part and `sample_data/education
 | Why report balanced accuracy and ROC-AUC when accuracy is available? | Accuracy and weighted F1 can be dominated by the majority class. In the `returned` run, accuracy is 0.777 but balanced accuracy is 0.501 and ROC-AUC is 0.514 — the model is at chance. Reporting only accuracy would be misleading. |
 | Why use weighted F1 for cross-validation? | It is the same objective used for model selection and is robust to label order. It is reported alongside balanced accuracy, which exposes minority-class failure. |
 | Why is Linear Regression the only regression model? | It is the clearest baseline and keeps the regression path fully tested. Regularised regression and gradient boosting are the first planned extensions; the estimator factory makes them bounded changes. |
-| Why is the report PDF plain text? | The environment does not guarantee a PDF renderer or headless browser, so the PDF is generated by a small dependency-free writer. Charts appear as tabular data; the HTML report is the visual deliverable. This is documented rather than hidden. |
+| Why does the report have two export formats? | HTML is the interactive deliverable with Plotly figures. The PDF uses ReportLab and matplotlib to lay out tables, chart images, a footer and page numbers. A small dependency-free text-PDF writer remains as a fallback for minimal environments, so PDF export never depends on a headless browser. |
 | What do the tests actually prove? | That the documented behaviours hold for the exercised inputs, including negative and edge cases, across three domains. They do not prove absence of defects, browser-level rendering or performance on arbitrary data. |
 | Why no multi-user database? | The project is a single-user analytical tool. Adding authentication, concurrency and migrations would add risk without improving the evaluated workflow. Persistence is optional and isolated. |
 | How does the SVC produce probabilities? | `SVC(probability=True)` is deprecated in scikit-learn 1.9. The model is wrapped in `CalibratedClassifierCV` with a sigmoid calibration and three internal folds, so `predict_proba` returns calibrated estimates and ROC-AUC is meaningful. |
@@ -155,14 +162,14 @@ The following items are outside the generated content and must be completed by t
 | Institutional logo (if required) | Cover page | [TO COMPLETE] |
 | Declaration of authorship / honour code (if required) | Front matter | [TO COMPLETE] |
 | Prompt log | Separate deliverable, Appendix D format | [TO COMPLETE] |
-| Screenshot recapture (if the UI changed after this report) | Figures 3, 6–13, 15 | [OPTIONAL] |
+| Screenshot recapture (if the UI changed after this report) | Figures 8–13 and 15 were recaptured from the current UI on 15 December 2026; other captures remain from the earlier verified revision | [DONE FOR AFFECTED FIGURES] |
 | Check that no placeholder remains | Whole document | [TO COMPLETE] |
 | Verify DOCX and PDF open and paginate correctly | Exported files | [TO COMPLETE] |
 | Verify the reported commands on the submission machine | Appendix A | [TO COMPLETE] |
 
 ## C.1 Screenshot inventory
 
-All screenshots in `docs/screenshots/` are genuine captures of the application at the revision described in this report. They are used as follows.
+All screenshots in `docs/screenshots/` are genuine application captures. The affected Explorer, Visualization, Dashboard, Report Builder and ML Studio figures were recaptured on 15 December 2026 after the UI simplifications; the remaining images document the earlier verified revision. They are used as follows.
 
 *Table C.2 — Screenshot inventory.*
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import date
 from pathlib import Path
 
@@ -71,8 +72,11 @@ def _captions(app: AppTest) -> str:
 
 def _apply_missing_row_removal(app: AppTest) -> None:
     prefix = f"cleaning_{app.session_state['dataset'].fingerprint[:8]}"
-    _widget(app, "selectbox", prefix + "_missing_strategy").set_value("Remove rows").run()
-    _button(app, prefix + "_missing_preview").click().run()
+    column_digest = hashlib.sha1("score".encode("utf-8")).hexdigest()[:10]
+    _widget(
+        app, "selectbox", f"{prefix}_missing_action_{column_digest}"
+    ).set_value("Remove rows").run()
+    _button(app, f"{prefix}_missing_plan_preview").click().run()
     _button(app, "cleaning_apply_operation").click().run()
 
 
@@ -104,6 +108,7 @@ def test_explorer_renders_status_metrics_table_and_export():
     assert _button(app, "explorer_prepare_export").label == "Prepare CSV export"
     assert _widget(app, "selectbox", "explorer_sort_column") is not None
     assert _widget(app, "selectbox", "explorer_page_size") is not None
+    assert "Filters" in [expander.label for expander in app.expander]
 
 
 def test_ui_export_prepare_download_and_staleness():
@@ -154,6 +159,7 @@ def test_ui_filters_combine_and_reset_keeps_dataset():
     _widget(app, "selectbox", "explorer_rule_cond_0").set_value("equals").run()
     _widget(app, "selectbox", "explorer_rule_sel_0").set_value("alpha").run()
     assert _metrics(app)["Filtered rows"] == "2"
+    assert "Filters (1 active)" in [expander.label for expander in app.expander]
 
     # Add second filter: score greater than 15 (AND)
     _button(app, "explorer_add_filter").click().run()
@@ -273,7 +279,11 @@ def test_ui_replacing_dataset_resets_explorer_state():
     _upload_and_load(app, "records.csv", CSV_CONTENT)
     _go_to(app, EXPLORER_PAGE)
     _widget(app, "text_input", "explorer_search").set_value("alpha").run()
-    _widget(app, "multiselect", "explorer_cat::category").set_value(["beta"]).run()
+    _button(app, "explorer_add_filter").click().run()
+    _widget(app, "selectbox", "explorer_rule_col_0").set_value("category").run()
+    _widget(app, "selectbox", "explorer_rule_cond_0").set_value("equals").run()
+    _widget(app, "selectbox", "explorer_rule_sel_0").set_value("beta").run()
+    assert app.session_state["explorer_filter_rules"]
 
     _upload_and_load(app, "sensors.csv", OTHER_CSV)
     _go_to(app, EXPLORER_PAGE)
@@ -282,6 +292,7 @@ def test_ui_replacing_dataset_resets_explorer_state():
     assert _metrics(app)["Total rows"] == "2"
     assert _metrics(app)["Total columns"] == "2"
     assert _widget(app, "text_input", "explorer_search").value == ""
+    assert app.session_state["explorer_filter_rules"] == []
     assert app.dataframe[0].value.shape == (2, 2)
     assert "sensors.csv" in _captions(app)
 
@@ -336,7 +347,7 @@ def test_ui_missing_value_filters_and_active_summary():
     assert _metrics(app)["Active filters"] == "1"
 
 
-def test_ui_active_filter_clear_buttons_remove_one_filter_at_a_time():
+def test_ui_rule_removal_and_clear_all_keep_dataset():
     app = _run_app()
     _upload_and_load(app, "records.csv", CSV_CONTENT)
     _go_to(app, EXPLORER_PAGE)
@@ -346,18 +357,29 @@ def test_ui_active_filter_clear_buttons_remove_one_filter_at_a_time():
     _widget(app, "selectbox", "explorer_rule_col_0").set_value("category").run()
     _widget(app, "selectbox", "explorer_rule_cond_0").set_value("equals").run()
     _widget(app, "selectbox", "explorer_rule_sel_0").set_value("alpha").run()
-    assert _metrics(app)["Active filters"] == 2
+    assert _metrics(app)["Active filters"] == "2"
 
-    # Remove the rule filter (keeps search)
+    # Removing one rule keeps the search and the source data unchanged.
     _button(app, "explorer_rule_remove_0").click().run()
     assert _widget(app, "text_input", "explorer_search").value == "alpha"
-    assert _metrics(app)["Filtered rows"] == 2
-    assert _metrics(app)["Active filters"] == 1
+    assert _metrics(app)["Filtered rows"] == "2"
+    assert _metrics(app)["Active filters"] == "1"
+    assert _metrics(app)["Total rows"] == "5"
 
-    # Clear search via reset-all-filters button (keeps view prefs)
+    # Clear all rules, then reset the search without changing the dataset.
+    _button(app, "explorer_add_filter").click().run()
+    _widget(app, "selectbox", "explorer_rule_col_0").set_value("category").run()
+    _widget(app, "selectbox", "explorer_rule_cond_0").set_value("equals").run()
+    _widget(app, "selectbox", "explorer_rule_sel_0").set_value("beta").run()
+    _button(app, "explorer_clear_all_filters").click().run()
+    assert app.session_state["explorer_filter_rules"] == []
+    assert _metrics(app)["Active filters"] == "1"
+    assert _metrics(app)["Filtered rows"] == "2"
+
     _button(app, "explorer_reset_filters").click().run()
-    assert _metrics(app)["Filtered rows"] == 5
-    assert _metrics(app)["Active filters"] == 0"
+    assert _metrics(app)["Filtered rows"] == "5"
+    assert _metrics(app)["Active filters"] == "0"
+    assert _metrics(app)["Total rows"] == "5"
 
 
 def test_ui_column_summary_toggle_shows_filtered_statistics():

@@ -1,33 +1,37 @@
-"""P7 report rendering: HTML, plain text and a dependency-free PDF.
+"""P7 report assembly and rendering.
 
-The report builder is intentionally generic: it reads the P2 profile, the P3
-cleaning history, the current source DataFrame and user-selected chart specs.
-No business column names are hard-coded.
+Report Builder is an automatic reporting assistant: it collects the latest
+dataset facts, quality information, cleaning history, descriptive statistics,
+workspace charts and dashboard context, then renders an editable report. The
+source DataFrame and the other application modules are never modified.
 
-PDF export
-----------
-The environment does not ship a PDF library, so :func:`text_to_pdf` writes a
-small valid PDF (Helvetica, letter pages) from the plain-text rendering. Charts
-are embedded in the HTML version; the PDF contains their tabular data so the
-document remains self-contained and printable.
+HTML contains live Plotly figures. PDF export uses ReportLab with matplotlib
+chart images, readable tables and page numbers; a dependency-free text PDF
+writer is kept as a fallback and for lightweight tests.
 """
 
 from __future__ import annotations
 
+import hashlib
 import html
+import io
 import json
 import textwrap
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, is_dataclass
 from datetime import datetime
 from typing import Any
 
 import numpy as np
 import pandas as pd
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 
 from pybi.models.cleaning import OperationRecord
 from pybi.models.dataset import ColumnProfile, ColumnSchema, DatasetProfile
 from pybi.models.report import (
+    ReportChart,
     ReportConfig,
     ReportResult,
     ReportSection,
@@ -41,18 +45,23 @@ from pybi.models.visualization import (
     ChartStyle,
     ChartType,
 )
+from pybi.models.workspace import ChartDocument, chart_document_to_dict
 from pybi.services.dashboard_service import chart_spec_from_dict, chart_spec_to_dict
-from pybi.services.exploration_service import summarize_columns
+from pybi.services.exploration_service import column_groups, summarize_columns
 from pybi.services.visualization_service import build_chart, categorical_columns, numeric_columns
 
 
 # ---------------------------------------------------------------------------
-# Template helpers
+# Template helpers (kept for JSON compatibility with older report files)
 # ---------------------------------------------------------------------------
 
 
 def _new_id() -> str:
     return f"section_{uuid.uuid4().hex[:10]}"
+
+
+def _new_chart_id() -> str:
+    return f"reportchart_{uuid.uuid4().hex[:10]}"
 
 
 def default_chart(dataframe: pd.DataFrame, schema: Sequence[ColumnSchema]) -> ChartSpec:
@@ -80,7 +89,7 @@ def template_sections(
     dataframe: pd.DataFrame | None = None,
     schema: Sequence[ColumnSchema] = (),
 ) -> tuple[ReportSection, ...]:
-    """Create fresh sections for a named template."""
+    """Create sections for a named legacy template."""
 
     template = next(
         (item for item in TEMPLATES if item.name == template_name), TEMPLATES[0]
@@ -93,7 +102,6 @@ def template_sections(
         text = ""
         if kind is SectionKind.CUSTOM:
             title = "Notes"
-            text = ""
         elif kind is SectionKind.VISUALIZATION and dataframe is not None:
             if chart_used:
                 title = "Additional visualization"
@@ -127,39 +135,370 @@ def default_report_config(
 
 
 # ---------------------------------------------------------------------------
+# Automatic collection
+# ---------------------------------------------------------------------------
+
+
+def _is_chart_document(value: Any) -> bool:
+    return isinstance(value, ChartDocument) or all(
+        hasattr(value, name) for name in ("id", "name", "spec")
+    )
+
+
+def report_chart_from_document(
+    document: Any, *, source: str = "workspace"
+) -> ReportChart:
+    """Read the latest chart spec from a workspace or dashboard document."""
+
+    spec = getattr(document, "spec", None)
+    if not isinstance(spec, ChartSpec):
+        spec = ChartSpec()
+    name = str(getattr(document, "name", "") or "").strip()
+    title = name or str(spec.title or "").strip() or spec.chart_type.value
+    identifier = str(getattr(document, "id", "") or _new_chart_id())
+    return ReportChart(
+        id=f"{source}::{identifier}",
+        title=title,
+        spec=spec,
+        source=source,
+    )
+
+
+def _spec_signature(spec: ChartSpec | None) -> str:
+    payload = chart_spec_to_dict(spec or ChartSpec())
+    return json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def chart_spec_signature(spec: ChartSpec | None) -> str:
+    """Public fingerprint used to avoid repeating identical dashboard charts."""
+
+    return _spec_signature(spec)
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, ChartSpec):
+        return chart_spec_to_dict(value)
+    if isinstance(value, ReportChart):
+        return asdict(value) | {"spec": chart_spec_to_dict(value.spec)}
+    if isinstance(value, ChartDocument):
+        return chart_document_to_dict(value)
+    if is_dataclass(value) and not isinstance(value, type):
+        return {key: _jsonable(item) for key, item in asdict(value).items()}
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_jsonable(item) for item in value]
+    return value
+
+
+def report_data_signature(
+    source_signature: str,
+    *,
+    workspace_charts: Sequence[Any] = (),
+    dashboard: Mapping[str, Any] | Any | None = None,
+    cleaning_history: Sequence[OperationRecord] = (),
+) -> str:
+    """Fingerprint the project state that feeds automatic report collection."""
+
+    payload = {
+        "source": source_signature,
+        "workspace_charts": [
+            chart_document_to_dict(chart)
+            if isinstance(chart, ChartDocument)
+            else _jsonable(chart)
+            for chart in workspace_charts
+        ],
+        "dashboard": _jsonable(dashboard) if dashboard is not None else None,
+        "cleaning": [
+            {
+                "kind": getattr(record, "kind", ""),
+                "name": getattr(record, "operation_name", ""),
+                "timestamp": getattr(record, "timestamp", ""),
+                "columns": tuple(getattr(record, "columns", ()) or ()),
+            }
+            for record in cleaning_history
+        ],
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def build_dashboard_report_info(
+    result: Any,
+    *,
+    excluded_signatures: Sequence[str] = (),
+    exclude_workspace_visuals: bool = True,
+) -> dict[str, Any]:
+    """Convert the latest dashboard result into report-ready data.
+
+    Workspace charts are excluded by id prefix and by chart-spec signature so
+    the report does not repeat figures already shown in its visualization
+    section.
+    """
+
+    config = getattr(result, "config", None)
+    if config is None:
+        return {}
+    excluded = set(excluded_signatures)
+    charts: list[ReportChart] = []
+    for visual in getattr(config, "visuals", ()):
+        identifier = str(getattr(visual, "id", "") or "")
+        if exclude_workspace_visuals and identifier.startswith("workspace_"):
+            continue
+        chart_spec = getattr(visual, "chart", None)
+        if not isinstance(chart_spec, ChartSpec):
+            continue
+        if _spec_signature(chart_spec) in excluded:
+            continue
+        title = str(getattr(visual, "title", "") or "").strip()
+        charts.append(
+            ReportChart(
+                id=f"dashboard::{identifier or _new_chart_id()}",
+                title=title or str(chart_spec.title or "") or chart_spec.chart_type.value,
+                spec=chart_spec,
+                source="dashboard",
+            )
+        )
+
+    kpis: list[list[str]] = []
+    for spec, kpi_result in zip(
+        getattr(config, "kpis", ()), getattr(result, "kpis", ())
+    ):
+        kpis.append(
+            [
+                str(getattr(spec, "title", "") or getattr(spec, "id", "KPI")),
+                str(getattr(kpi_result, "formatted", "—") or "—"),
+            ]
+        )
+
+    date_result = getattr(result, "date_result", None)
+    date_title = ""
+    if getattr(config, "date_analysis", None) is not None:
+        date_title = str(getattr(config.date_analysis, "title", "") or "")
+        if not date_title:
+            date_title = "Date analysis"
+    context_rows: list[list[Any]] = [
+        ["Total rows", getattr(result, "total_rows", "—")],
+        ["Rows after dashboard filters", getattr(result, "filtered_rows", "—")],
+        ["KPIs", len(kpis)],
+        ["Dashboard-only charts", len(charts)],
+    ]
+    if date_title:
+        context_rows.append(["Date analysis", date_title])
+    notes = tuple(str(item) for item in getattr(result, "warnings", ()) if item)
+
+    return {
+        "title": str(getattr(config, "title", "Dashboard") or "Dashboard"),
+        "subtitle": str(getattr(config, "subtitle", "") or ""),
+        "kpis": tuple(kpis),
+        "context": tuple(context_rows),
+        "notes": notes,
+        "charts": tuple(charts),
+        "has_date_analysis": date_result is not None,
+    }
+
+
+def _dashboard_has_content(dashboard: Mapping[str, Any] | Any | None) -> bool:
+    """Return True when the dashboard has anything meaningful to report."""
+
+    if not dashboard:
+        return False
+    if isinstance(dashboard, Mapping):
+        return any(
+            dashboard.get(key)
+            for key in ("kpis", "charts", "notes", "has_date_analysis")
+        ) or bool(str(dashboard.get("title", "") or "").strip())
+    has_content = getattr(dashboard, "has_content", None)
+    if callable(has_content):
+        return bool(has_content())
+    return any(
+        getattr(dashboard, key, None)
+        for key in ("kpis", "charts", "notes", "has_date_analysis")
+    ) or bool(str(getattr(dashboard, "title", "") or "").strip())
+
+
+def _dashboard_value(dashboard: Mapping[str, Any] | Any, key: str, default: Any = ()) -> Any:
+    if isinstance(dashboard, Mapping):
+        return dashboard.get(key, default)
+    return getattr(dashboard, key, default)
+
+
+def auto_report_config(
+    *,
+    dataframe: pd.DataFrame,
+    schema: Sequence[ColumnSchema] = (),
+    profile: DatasetProfile | None = None,
+    filename: str | None = None,
+    source_label: str = "Original dataset",
+    cleaning_history: Sequence[OperationRecord] = (),
+    cleaning_context: Mapping[str, Any] | None = None,
+    workspace_charts: Sequence[Any] = (),
+    dashboard: Mapping[str, Any] | Any | None = None,
+    title: str = "Data report",
+    subtitle: str = "Generated by PyBI Studio",
+    author: str = "",
+) -> ReportConfig:
+    """Assemble a complete report from the current project state."""
+
+    sections: list[ReportSection] = [
+        ReportSection(
+            id=_new_id(),
+            kind=SectionKind.OVERVIEW,
+            title="Dataset overview",
+            text="Automatically collected from the current dataset and its profile.",
+            context={"source": filename or "—", "source_label": source_label},
+        ),
+        ReportSection(
+            id=_new_id(),
+            kind=SectionKind.QUALITY,
+            title="Data quality",
+            text="Missing values, duplicate records and data-quality observations.",
+        ),
+        ReportSection(
+            id=_new_id(),
+            kind=SectionKind.CLEANING,
+            title="Data cleaning summary",
+            text="Operations applied to the working copy and their before/after effect.",
+            context=dict(cleaning_context or {}),
+        ),
+        ReportSection(
+            id=_new_id(),
+            kind=SectionKind.STATISTICS,
+            title="Descriptive statistics",
+            text="Type-aware summaries computed from the report source.",
+        ),
+    ]
+
+    charts = tuple(
+        report_chart_from_document(chart, source="workspace")
+        for chart in workspace_charts
+        if _is_chart_document(chart)
+    )
+    if charts:
+        sections.append(
+            ReportSection(
+                id=_new_id(),
+                kind=SectionKind.VISUALIZATION,
+                title="Data Visualization",
+                text=(
+                    "All current workspace charts are included with their latest "
+                    "configurations and data."
+                ),
+                charts=charts,
+            )
+        )
+
+    if _dashboard_has_content(dashboard):
+        sections.append(
+            ReportSection(
+                id=_new_id(),
+                kind=SectionKind.DASHBOARD,
+                title=str(_dashboard_value(dashboard, "title", "Dashboard") or "Dashboard"),
+                text=str(
+                    _dashboard_value(dashboard, "subtitle", "")
+                    or "Current dashboard KPIs and analytical context."
+                ),
+                charts=tuple(_dashboard_value(dashboard, "charts", ()) or ()),
+                context={
+                    "kpis": tuple(_dashboard_value(dashboard, "kpis", ()) or ()),
+                    "context": tuple(_dashboard_value(dashboard, "context", ()) or ()),
+                },
+                notes=tuple(_dashboard_value(dashboard, "notes", ()) or ()),
+            )
+        )
+
+    sections.append(
+        ReportSection(
+            id=_new_id(),
+            kind=SectionKind.CUSTOM,
+            title="Custom notes",
+            text="",
+        )
+    )
+
+    return ReportConfig(
+        title=title,
+        subtitle=subtitle,
+        author=author,
+        sections=tuple(sections),
+        template="Automatic",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Serialisation
 # ---------------------------------------------------------------------------
 
 
-def section_to_dict(section: ReportSection) -> dict[str, Any]:
+def report_chart_to_dict(chart: ReportChart) -> dict[str, Any]:
     return {
+        "id": chart.id,
+        "title": chart.title,
+        "source": chart.source,
+        "spec": chart_spec_to_dict(chart.spec),
+    }
+
+
+def report_chart_from_dict(data: Any) -> ReportChart | None:
+    if not isinstance(data, dict) or not isinstance(data.get("spec"), dict):
+        return None
+    spec = chart_spec_from_dict(data["spec"])
+    return ReportChart(
+        id=str(data.get("id", _new_chart_id())),
+        title=str(data.get("title", "") or spec.title or ""),
+        spec=spec,
+        source=str(data.get("source", "workspace") or "workspace"),
+    )
+
+
+def section_to_dict(section: ReportSection) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "id": section.id,
         "kind": section.kind.value,
         "title": section.title,
         "enabled": bool(section.enabled),
         "text": section.text,
         "chart": None if section.chart is None else chart_spec_to_dict(section.chart),
+        "charts": [report_chart_to_dict(chart) for chart in section.charts],
+        "context": _jsonable(section.context),
     }
+    if section.kind is SectionKind.DASHBOARD:
+        payload["notes"] = list(section.notes)
+    return payload
 
 
 def section_from_dict(data: Any) -> ReportSection | None:
     if not isinstance(data, dict):
         return None
+    charts = tuple(
+        chart
+        for chart in (
+            report_chart_from_dict(item) for item in (data.get("charts") or [])
+        )
+        if chart is not None
+    )
+    legacy = data.get("chart")
+    if not charts and isinstance(legacy, dict):
+        single = report_chart_from_dict({"spec": legacy, "title": data.get("title", "")})
+        if single is not None:
+            charts = (single,)
+    context = data.get("context")
     return ReportSection(
         id=str(data.get("id", _new_id())),
         kind=section_kind_from_value(data.get("kind")),
         title=str(data.get("title", "") or ""),
         enabled=bool(data.get("enabled", True)),
         text=str(data.get("text", "") or ""),
-        chart=chart_spec_from_dict(data["chart"])
-        if isinstance(data.get("chart"), dict)
-        else None,
+        chart=chart_spec_from_dict(legacy) if isinstance(legacy, dict) else None,
+        charts=charts,
+        context=dict(context) if isinstance(context, Mapping) else {},
+        notes=tuple(str(item) for item in (data.get("notes") or [])),
     )
 
 
 def report_to_dict(config: ReportConfig) -> dict[str, Any]:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "title": config.title,
         "subtitle": config.subtitle,
         "author": config.author,
@@ -184,12 +523,12 @@ def report_from_dict(data: Any) -> ReportConfig:
         subtitle=str(data.get("subtitle", "") or ""),
         author=str(data.get("author", "") or ""),
         sections=sections,
-        template=str(data.get("template", "Custom") or "Custom"),
+        template=str(data.get("template", "Automatic") or "Automatic"),
     )
 
 
 def save_report_json(config: ReportConfig) -> str:
-    return json.dumps(report_to_dict(config), indent=2, ensure_ascii=False)
+    return json.dumps(report_to_dict(config), indent=2, ensure_ascii=False, default=str)
 
 
 def load_report_json(text: str) -> ReportConfig:
@@ -228,19 +567,21 @@ def _table(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> str:
 
 
 def _text_table(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> list[str]:
-    """Simple aligned text table for the PDF fallback."""
+    """Simple aligned text table for the plain-text rendering."""
 
     string_rows = [[_fmt(cell) for cell in row] for row in rows]
     widths = [len(str(header)) for header in headers]
     for row in string_rows:
         for index, cell in enumerate(row):
-            widths[index] = max(widths[index], len(cell))
+            if index < len(widths):
+                widths[index] = max(widths[index], len(cell))
     widths = [min(width, 32) for width in widths]
 
     def line(values: Sequence[Any]) -> str:
         cells = [
             str(value)[: widths[index]].ljust(widths[index])
             for index, value in enumerate(values)
+            if index < len(widths)
         ]
         return "  ".join(cells).rstrip()
 
@@ -249,8 +590,12 @@ def _text_table(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> list[s
     return output
 
 
+def _csv_cell(value: Any) -> str:
+    return _fmt(value)
+
+
 # ---------------------------------------------------------------------------
-# Section renderers
+# Section payloads
 # ---------------------------------------------------------------------------
 
 
@@ -258,7 +603,9 @@ def _overview_payload(
     dataframe: pd.DataFrame,
     profile: DatasetProfile | None,
     filename: str | None,
-) -> tuple[list[tuple[str, Any]], list[str]]:
+    schema: Sequence[ColumnSchema] = (),
+) -> tuple[list[tuple[str, Any]], list[str], list[tuple[str, str, str]]]:
+    groups = column_groups(dataframe, schema)
     rows = [
         ("Source file", filename or "—"),
         ("Rows", len(dataframe)),
@@ -266,6 +613,12 @@ def _overview_payload(
         ("Missing cells", int(dataframe.isna().sum().sum())),
         ("Duplicate rows", int(dataframe.duplicated().sum())),
         ("Memory usage (bytes)", int(dataframe.memory_usage(deep=True).sum())),
+        ("Numeric columns", ", ".join(groups.get("numeric", ())) or "—"),
+        (
+            "Categorical columns",
+            ", ".join((*groups.get("categorical", ()), *groups.get("boolean", ()))) or "—",
+        ),
+        ("Datetime columns", ", ".join(groups.get("datetime", ())) or "—"),
     ]
     if profile is not None:
         rows.extend(
@@ -275,33 +628,83 @@ def _overview_payload(
                 ("Quality warnings", len(profile.warnings)),
             ]
         )
+
+    schema_by_name = {str(item.name): item for item in schema}
+    column_rows: list[tuple[str, str, str]] = []
+    for column in dataframe.columns:
+        name = str(column)
+        entry = schema_by_name.get(name)
+        detected = (
+            str(getattr(getattr(entry, "detected_type", None), "value", "") or "")
+            or str(dataframe[column].dtype)
+        )
+        dtype = str(getattr(entry, "pandas_dtype", "") or dataframe[column].dtype)
+        column_rows.append((name, dtype, detected))
+
     text = [f"{label}: {_fmt(value)}" for label, value in rows]
-    return rows, text
+    text.extend(_text_table(["Column", "Pandas type", "Detected type"], column_rows))
+    return rows, text, column_rows
 
 
 def _quality_payload(
     profile: DatasetProfile | None, schema: Sequence[ColumnSchema]
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], list[tuple[str, Any, str, str]]]:
     warnings: list[str] = []
+    missing_rows: list[tuple[str, Any, str, str]] = []
     if profile is not None:
         for warning in profile.warnings:
             warnings.append(f"[{warning.severity}] {warning.message}")
         for column in profile.columns:
             for warning in column.warnings:
-                warnings.append(
-                    f"[{warning.severity}] {column.name}: {warning.message}"
+                warnings.append(f"[{warning.severity}] {column.name}: {warning.message}")
+            if column.missing_count:
+                missing_rows.append(
+                    (
+                        column.name,
+                        column.missing_count,
+                        f"{column.missing_percentage:.1f}%",
+                        str(getattr(column.detected_type, "value", column.detected_type)),
+                    )
                 )
+        missing_rows.sort(key=lambda item: int(item[1] or 0), reverse=True)
+        missing_rows = missing_rows[:12]
     if not warnings:
         warnings = ["No data-quality warnings were detected."]
-    return warnings, warnings
+    missing_text = (
+        _text_table(["Column", "Missing", "Missing %", "Type"], missing_rows)
+        if missing_rows
+        else ["No missing values were detected."]
+    )
+    return warnings, warnings + missing_text, missing_rows
 
 
 def _stats_payload(
     dataframe: pd.DataFrame, schema: Sequence[ColumnSchema]
-) -> tuple[tuple[ColumnProfile | Any, ...], list[str], list[str]]:
+) -> tuple[
+    tuple[Any, ...],
+    list[tuple[Any, ...]],
+    list[str],
+    list[str],
+]:
     summaries = summarize_columns(dataframe, range(len(dataframe)), schema)
-    rows = []
+    numeric = set(column_groups(dataframe, schema).get("numeric", ()))
+    std_by_column: dict[str, float | None] = {}
     for summary in summaries:
+        if summary.name not in numeric:
+            std_by_column[summary.name] = None
+            continue
+        values = pd.to_numeric(dataframe[summary.name], errors="coerce").replace(
+            [np.inf, -np.inf], np.nan
+        )
+        std_by_column[summary.name] = (
+            float(values.std(ddof=0)) if values.notna().any() else None
+        )
+
+    rows: list[tuple[Any, ...]] = []
+    for summary in summaries:
+        top = ", ".join(
+            f"{value} ({count:,})" for value, count in summary.top_values[:3]
+        )
         rows.append(
             (
                 summary.name,
@@ -313,6 +716,8 @@ def _stats_payload(
                 summary.maximum,
                 summary.mean,
                 summary.median,
+                std_by_column.get(summary.name),
+                top or "—",
             )
         )
     headers = [
@@ -325,34 +730,71 @@ def _stats_payload(
         "Maximum",
         "Mean",
         "Median",
+        "Std dev",
+        "Top values",
     ]
-    text = _text_table(headers, rows)
-    return summaries, text, headers
+    return summaries, rows, headers, _text_table(headers, rows)
 
 
-def _cleaning_payload(history: Sequence[OperationRecord] | None) -> tuple[list[list[Any]], list[str]]:
+def _cleaning_payload(
+    history: Sequence[OperationRecord] | None,
+) -> tuple[list[list[Any]], list[str]]:
     records = list(history or ())
     rows: list[list[Any]] = []
     for record in records:
+        summary = getattr(record, "summary", None)
         rows.append(
             [
-                record.operation_name,
-                ", ".join(record.columns) or "—",
-                record.summary.rows_removed,
-                record.summary.missing_removed,
-                record.summary.duplicates_removed,
-                record.timestamp,
+                getattr(record, "operation_name", ""),
+                ", ".join(getattr(record, "columns", ()) or ()) or "—",
+                getattr(summary, "rows_removed", 0),
+                getattr(summary, "missing_removed", 0),
+                getattr(summary, "duplicates_removed", 0),
+                getattr(record, "timestamp", ""),
             ]
         )
     text = (
         _text_table(
-            ["Operation", "Columns", "Rows removed", "Missing fixed", "Duplicates removed", "When"],
+            [
+                "Operation",
+                "Columns",
+                "Rows removed",
+                "Missing fixed",
+                "Duplicates removed",
+                "When",
+            ],
             rows,
         )
         if rows
-        else ["No cleaning operations were applied to the working copy."]
+        else [
+            "No cleaning operations were applied. The original dataset was used without cleaning."
+        ]
     )
     return rows, text
+
+
+def cleaning_report_context(
+    original: pd.DataFrame,
+    working: pd.DataFrame | None,
+    history: Sequence[OperationRecord] = (),
+) -> dict[str, Any]:
+    """Collect cleaning operations and read-only before/after statistics."""
+
+    def stats(frame: pd.DataFrame) -> dict[str, int]:
+        return {
+            "rows": int(len(frame)),
+            "columns": int(frame.shape[1]),
+            "missing": int(frame.isna().sum().sum()),
+            "duplicates": int(frame.duplicated().sum()),
+        }
+
+    rows, _text = _cleaning_payload(history)
+    return {
+        "rows": rows,
+        "before": stats(original),
+        "after": stats(working if working is not None else original),
+        "operation_count": len(tuple(history)),
+    }
 
 
 def _chart_text(result: Any) -> list[str]:
@@ -366,9 +808,111 @@ def _chart_text(result: Any) -> list[str]:
     )
 
 
+def _chart_title(entry: ReportChart) -> str:
+    return entry.title or str(entry.spec.title or "") or entry.spec.chart_type.value
+
+
+def _figure_to_png(figure: Any, spec: ChartSpec, style: ChartStyle) -> bytes | None:
+    """Render a Plotly figure to PNG with matplotlib for the PDF export."""
+
+    try:
+        chart = Figure(figsize=(7.4, 3.4), dpi=160)
+        canvas = FigureCanvasAgg(chart)
+        axis = chart.add_subplot(111)
+        traces = list(getattr(figure, "data", ()) or ())
+        colorway = list(style.colorway or ["#2E5AAC"])
+
+        def values(trace: Any, name: str) -> list[Any]:
+            raw = getattr(trace, name, None)
+            return list(raw) if raw is not None else []
+
+        if spec.chart_type in (ChartType.PIE, ChartType.DONUT):
+            trace = traces[0] if traces else None
+            if trace is not None:
+                axis.pie(
+                    values(trace, "values"),
+                    labels=[str(item) for item in values(trace, "labels")],
+                    colors=colorway,
+                    textprops={"fontsize": 7},
+                )
+        elif spec.chart_type is ChartType.CORRELATION:
+            trace = traces[0] if traces else None
+            if trace is not None:
+                matrix = np.asarray(getattr(trace, "z", []), dtype=float)
+                axis.imshow(matrix, cmap="RdBu", vmin=-1, vmax=1)
+                axis.set_xticks(range(len(values(trace, "x"))))
+                axis.set_xticklabels(values(trace, "x"), rotation=45, fontsize=7)
+                axis.set_yticks(range(len(values(trace, "y"))))
+                axis.set_yticklabels(values(trace, "y"), fontsize=7)
+        elif spec.chart_type is ChartType.BOX:
+            groups = [values(trace, "y") for trace in traces]
+            labels = [str(getattr(trace, "name", "") or spec.y or "Values") for trace in traces]
+            axis.boxplot(groups, labels=labels, showmeans=True)
+        elif spec.chart_type is ChartType.HISTOGRAM:
+            for index, trace in enumerate(traces):
+                axis.hist(
+                    values(trace, "x"),
+                    bins=max(1, min(200, int(spec.bins or 20))),
+                    color=colorway[index % len(colorway)],
+                    alpha=0.75,
+                )
+        elif spec.chart_type is ChartType.SCATTER:
+            for index, trace in enumerate(traces):
+                axis.scatter(
+                    values(trace, "x"),
+                    values(trace, "y"),
+                    s=14,
+                    color=colorway[index % len(colorway)],
+                    alpha=0.8,
+                    label=str(getattr(trace, "name", "") or ""),
+                )
+            if len(traces) > 1:
+                axis.legend(fontsize=7)
+        else:
+            horizontal = str(spec.orientation).lower().startswith("h")
+            for index, trace in enumerate(traces):
+                x_values = values(trace, "x")
+                y_values = values(trace, "y")
+                color = colorway[index % len(colorway)]
+                if spec.chart_type is ChartType.LINE:
+                    axis.plot(x_values, y_values, marker="o", linewidth=1.8, color=color)
+                elif horizontal:
+                    axis.barh(y_values, x_values, color=color)
+                else:
+                    axis.bar(x_values, y_values, color=color)
+            if len(traces) > 1:
+                axis.legend(fontsize=7)
+
+        axis.set_title(str(spec.title or spec.chart_type.value), fontsize=10)
+        if spec.x and spec.chart_type not in (ChartType.PIE, ChartType.DONUT):
+            axis.set_xlabel(str(spec.x), fontsize=8)
+        if spec.y and spec.chart_type not in (
+            ChartType.PIE,
+            ChartType.DONUT,
+            ChartType.CORRELATION,
+        ):
+            axis.set_ylabel(str(spec.y), fontsize=8)
+        axis.grid(True, alpha=0.2)
+        chart.tight_layout()
+        buffer = io.BytesIO()
+        chart.savefig(buffer, format="png", bbox_inches="tight")
+        canvas.buffer = None  # keep the canvas alive until savefig completes
+        return buffer.getvalue()
+    except Exception:  # pragma: no cover - defensive chart fallback
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Report builder
 # ---------------------------------------------------------------------------
+
+
+def _pdf_text(text: str) -> str:
+    return html.escape(text).replace("\n", "<br/>")
+
+
+def _pdf_block(kind: str, **payload: Any) -> dict[str, Any]:
+    return {"kind": kind, **payload}
 
 
 def build_report(
@@ -381,7 +925,7 @@ def build_report(
     style: ChartStyle | None = None,
     generated_at: datetime | None = None,
 ) -> ReportResult:
-    """Render a report to HTML, plain text and PDF."""
+    """Render the current (possibly edited) report configuration."""
 
     style = style or ChartStyle()
     generated_at = generated_at or datetime.now()
@@ -389,107 +933,220 @@ def build_report(
     if not enabled:
         return ReportResult(
             ok=False,
-            error="Add at least one enabled section to generate the report.",
+            error="Add at least one section to generate the report.",
         )
 
     html_parts: list[str] = []
     text_lines: list[str] = [config.title or "Report", "=" * 60]
+    pdf_blocks: list[dict[str, Any]] = [
+        _pdf_block("title", text=config.title or "Report"),
+    ]
     if config.subtitle:
         text_lines.append(config.subtitle)
+        pdf_blocks.append(_pdf_block("subtitle", text=config.subtitle))
     if config.author:
         text_lines.append(f"Author: {config.author}")
-    text_lines.append(f"Generated: {generated_at.strftime('%Y-%m-%d %H:%M')}")
-    text_lines.append("")
+        pdf_blocks.append(_pdf_block("meta", text=f"Author: {config.author}"))
+    generated_label = f"Generated by PyBI Studio · {generated_at.strftime('%Y-%m-%d %H:%M')}"
+    text_lines.extend([generated_label, ""])
+    pdf_blocks.append(_pdf_block("meta", text=generated_label))
 
     warnings: list[str] = []
     rendered: list[str] = []
     chart_count = 0
-    plotly_included = False
+    plotly_included = [False]
+
+    def render_charts(entries: Sequence[ReportChart], section_title: str) -> None:
+        nonlocal chart_count
+        for entry in entries:
+            spec = entry.spec if isinstance(entry.spec, ChartSpec) else ChartSpec()
+            result = build_chart(dataframe, spec, schema, style)
+            title = _chart_title(entry)
+            if result.ok and result.figure is not None:
+                chart_count += 1
+                html_parts.append(
+                    f"<h3>{html.escape(title)}</h3>"
+                    + result.figure.to_html(
+                        include_plotlyjs="cdn" if not plotly_included[0] else False,
+                        full_html=False,
+                        config={"displayModeBar": False},
+                    )
+                )
+                plotly_included[0] = True
+                text_lines.append(f"[Chart: {title}]")
+                text_lines.extend(_chart_text(result))
+                pdf_blocks.append(_pdf_block("heading3", text=title))
+                png = _figure_to_png(result.figure, spec, style)
+                if png is not None:
+                    pdf_blocks.append(_pdf_block("image", data=png))
+                else:
+                    pdf_blocks.append(
+                        _pdf_block("text", text="Chart image is unavailable in this PDF.")
+                    )
+            else:
+                message = result.error or "The visualization could not be rendered."
+                warnings.append(f"{section_title}: {message}")
+                html_parts.append(f"<p class='warning'>{html.escape(message)}</p>")
+                text_lines.append(f"[Chart unavailable: {message}]")
+                pdf_blocks.append(_pdf_block("warning", text=message))
 
     for index, section in enumerate(enabled, start=1):
         title = section.title or section.kind.value
         rendered.append(title)
         html_parts.append(f"<h2>{index}. {html.escape(title)}</h2>")
         text_lines.extend([f"{index}. {title}", "-" * 60])
+        pdf_blocks.append(_pdf_block("heading", text=f"{index}. {title}"))
+
+        description = (section.text or "").strip()
+        if description:
+            html_parts.append(f"<p>{html.escape(description)}</p>")
+            text_lines.append(description)
+            pdf_blocks.append(_pdf_block("text", text=description))
 
         kind = section.kind
         if kind is SectionKind.OVERVIEW:
-            rows, text = _overview_payload(dataframe, profile, filename)
+            rows, text, column_rows = _overview_payload(
+                dataframe, profile, filename, schema
+            )
             html_parts.append(_table(["Metric", "Value"], rows))
+            html_parts.append(_table(["Column", "Pandas type", "Detected type"], column_rows))
             text_lines.extend(text)
+            pdf_blocks.append(
+                _pdf_block("table", headers=["Metric", "Value"], rows=rows)
+            )
+            pdf_blocks.append(
+                _pdf_block(
+                    "table",
+                    headers=["Column", "Pandas type", "Detected type"],
+                    rows=column_rows,
+                )
+            )
 
         elif kind is SectionKind.QUALITY:
-            messages, text = _quality_payload(profile, schema)
+            messages, text, missing_rows = _quality_payload(profile, schema)
             html_parts.append(
                 "<ul>"
                 + "".join(f"<li>{html.escape(message)}</li>" for message in messages)
                 + "</ul>"
             )
+            if missing_rows:
+                html_parts.append(
+                    _table(["Column", "Missing", "Missing %", "Type"], missing_rows)
+                )
             text_lines.extend(f"- {message}" for message in messages)
+            pdf_blocks.extend(_pdf_block("text", text=message) for message in messages)
+            if missing_rows:
+                pdf_blocks.append(
+                    _pdf_block(
+                        "table",
+                        headers=["Column", "Missing", "Missing %", "Type"],
+                        rows=missing_rows,
+                    )
+                )
 
         elif kind is SectionKind.CLEANING:
-            rows, text = _cleaning_payload(cleaning_history)
+            context = section.context if isinstance(section.context, Mapping) else {}
+            rows: list[list[Any]] = []
+            if context.get("rows"):
+                rows = [list(row) for row in context["rows"]]
+            else:
+                rows, _fallback_text = _cleaning_payload(cleaning_history)
+            headers = [
+                "Operation",
+                "Columns",
+                "Rows removed",
+                "Missing fixed",
+                "Duplicates removed",
+                "When",
+            ]
             if rows:
-                html_parts.append(
-                    _table(
-                        [
-                            "Operation",
-                            "Columns",
-                            "Rows removed",
-                            "Missing fixed",
-                            "Duplicates removed",
-                            "When",
-                        ],
-                        rows,
+                html_parts.append(_table(headers, rows))
+                pdf_blocks.append(_pdf_block("table", headers=headers, rows=rows))
+                text_lines.extend(_text_table(headers, rows))
+            else:
+                message = (
+                    "No cleaning operations were applied. "
+                    "The original dataset was used without cleaning."
+                )
+                html_parts.append(f"<p>{html.escape(message)}</p>")
+                text_lines.append(message)
+                pdf_blocks.append(_pdf_block("text", text=message))
+
+            before = context.get("before")
+            after = context.get("after")
+            if isinstance(before, Mapping) and isinstance(after, Mapping):
+                compare_rows = [
+                    [label, before.get(key, "—"), after.get(key, "—")]
+                    for key, label in (
+                        ("rows", "Rows"),
+                        ("columns", "Columns"),
+                        ("missing", "Missing cells"),
+                        ("duplicates", "Duplicate rows"),
+                    )
+                ]
+                html_parts.append(_table(["Metric", "Before", "After"], compare_rows))
+                text_lines.extend(_text_table(["Metric", "Before", "After"], compare_rows))
+                pdf_blocks.append(
+                    _pdf_block(
+                        "table", headers=["Metric", "Before", "After"], rows=compare_rows
                     )
                 )
-            else:
-                html_parts.append(
-                    "<p>No cleaning operations were applied to the working copy.</p>"
-                )
-            text_lines.extend(text)
 
         elif kind is SectionKind.STATISTICS:
-            summaries, text, headers = _stats_payload(dataframe, schema)
-            rows = [
-                (
-                    summary.name,
-                    summary.detected_type,
-                    summary.non_missing,
-                    summary.missing,
-                    summary.distinct,
-                    summary.minimum,
-                    summary.maximum,
-                    summary.mean,
-                    summary.median,
-                )
-                for summary in summaries
-            ]
+            _summaries, rows, headers, text = _stats_payload(dataframe, schema)
             html_parts.append(_table(headers, rows))
             text_lines.extend(text)
+            pdf_blocks.append(_pdf_block("table", headers=headers, rows=rows))
 
         elif kind is SectionKind.VISUALIZATION:
-            chart_spec = section.chart or ChartSpec()
-            result = build_chart(dataframe, chart_spec, schema, style)
-            if result.ok and result.figure is not None:
-                chart_count += 1
-                html_parts.append(
-                    result.figure.to_html(
-                        include_plotlyjs="cdn" if not plotly_included else False,
-                        full_html=False,
-                        config={"displayModeBar": False},
+            entries = list(section.charts)
+            if not entries and section.chart is not None:
+                entries = [
+                    ReportChart(
+                        id=_new_chart_id(),
+                        title=section.title,
+                        spec=section.chart,
+                        source="legacy",
+                    )
+                ]
+            if entries:
+                render_charts(entries, title)
+            else:
+                message = "No charts are available in the current workspace."
+                warnings.append(message)
+                html_parts.append(f"<p class='warning'>{html.escape(message)}</p>")
+                text_lines.append(message)
+                pdf_blocks.append(_pdf_block("warning", text=message))
+
+        elif kind is SectionKind.DASHBOARD:
+            context = section.context if isinstance(section.context, Mapping) else {}
+            if context.get("kpis"):
+                kpi_rows = [list(row) for row in context["kpis"]]
+                html_parts.append(_table(["KPI", "Value"], kpi_rows))
+                text_lines.extend(_text_table(["KPI", "Value"], kpi_rows))
+                pdf_blocks.append(
+                    _pdf_block("table", headers=["KPI", "Value"], rows=kpi_rows)
+                )
+            if context.get("context"):
+                info_rows = [list(row) for row in context["context"]]
+                html_parts.append(_table(["Dashboard context", "Value"], info_rows))
+                text_lines.extend(_text_table(["Dashboard context", "Value"], info_rows))
+                pdf_blocks.append(
+                    _pdf_block(
+                        "table", headers=["Dashboard context", "Value"], rows=info_rows
                     )
                 )
-                plotly_included = True
-                text_lines.append(
-                    f"[Chart: {chart_spec.title or chart_spec.chart_type.value}]"
-                )
-                text_lines.extend(_chart_text(result))
+            for note in section.notes:
+                html_parts.append(f"<p>{html.escape(note)}</p>")
+                text_lines.append(note)
+                pdf_blocks.append(_pdf_block("text", text=note))
+            if section.charts:
+                render_charts(section.charts, title)
             else:
-                message = result.error or "The visualization could not be rendered."
-                warnings.append(f"{title}: {message}")
-                html_parts.append(f"<p class='warning'>{html.escape(message)}</p>")
-                text_lines.append(f"[Chart unavailable: {message}]")
+                html_parts.append(
+                    "<p class='muted'>Workspace charts are shown in the "
+                    "Data Visualization section.</p>"
+                )
 
         elif kind is SectionKind.CUSTOM:
             content = (section.text or "").strip()
@@ -498,28 +1155,31 @@ def build_report(
                     "<p>" + html.escape(content).replace("\n", "<br>") + "</p>"
                 )
                 text_lines.append(content)
+                pdf_blocks.append(_pdf_block("text", text=content))
             else:
-                html_parts.append("<p class='muted'>No custom text was provided.</p>")
-                text_lines.append("(No custom text was provided.)")
+                html_parts.append("<p class='muted'>Add your notes here.</p>")
+                text_lines.append("(No custom notes were provided.)")
 
         text_lines.append("")
+        pdf_blocks.append(_pdf_block("spacer", height=6))
 
-    text_lines.extend(
-        [
-            "-" * 60,
-            f"Generated by PyBI Studio · {generated_at.strftime('%Y-%m-%d %H:%M')}",
-        ]
-    )
+    closing = f"-" * 60 + f"\nGenerated by PyBI Studio · {generated_at.strftime('%Y-%m-%d %H:%M')}"
+    text_lines.extend(closing.splitlines())
     text = "\n".join(text_lines)
-    pdf = text_to_pdf(text)
+
+    if warnings:
+        for message in warnings:
+            html_parts.append(f"<p class='warning'>Warning: {html.escape(message)}</p>")
+            pdf_blocks.append(_pdf_block("warning", text=f"Warning: {message}"))
 
     html_document = _html_document(
         config=config,
         body="\n".join(html_parts),
         style=style,
         generated_at=generated_at,
-        warnings=warnings,
+        warnings=(),
     )
+    pdf = build_pdf_document(config, pdf_blocks, generated_at)
     return ReportResult(
         ok=True,
         html=html_document,
@@ -539,7 +1199,7 @@ def _html_document(
     warnings: Sequence[str],
 ) -> str:
     warning_block = "".join(
-        f"<p class='warning'>⚠ {html.escape(message)}</p>" for message in warnings
+        f"<p class='warning'>Warning: {html.escape(message)}</p>" for message in warnings
     )
     author = (
         f"<p class='meta'>Author: {html.escape(config.author)}</p>"
@@ -563,6 +1223,7 @@ def _html_document(
   h1 {{ font-size: 30px; margin: 0 0 6px; }}
   h2 {{ font-size: 20px; margin: 34px 0 12px; border-bottom: 1px solid {style.grid};
         padding-bottom: 6px; }}
+  h3 {{ font-size: 15px; margin: 22px 0 6px; }}
   .subtitle {{ color: {style.muted}; font-size: 15px; margin: 0 0 8px; }}
   .meta {{ color: {style.muted}; font-size: 13px; }}
   table {{ border-collapse: collapse; width: 100%; margin: 10px 0 20px; font-size: 13px; }}
@@ -588,7 +1249,178 @@ def _html_document(
 
 
 # ---------------------------------------------------------------------------
-# Minimal dependency-free PDF writer
+# PDF export
+# ---------------------------------------------------------------------------
+
+
+def build_pdf_document(
+    config: ReportConfig,
+    blocks: Sequence[Mapping[str, Any]],
+    generated_at: datetime,
+) -> bytes:
+    """Build a styled PDF from report blocks, including chart images."""
+
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.enums import TA_LEFT
+        from reportlab.lib.pagesizes import letter
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+        from reportlab.lib.units import inch
+        from reportlab.platypus import (
+            Image,
+            Paragraph,
+            SimpleDocTemplate,
+            Spacer,
+            Table,
+            TableStyle,
+        )
+    except ImportError:  # pragma: no cover - fallback when dependency is absent
+        plain = [
+            str(block.get("text", ""))
+            for block in blocks
+            if block.get("kind") in {"title", "subtitle", "meta", "heading", "heading3", "text", "warning"}
+        ]
+        return text_to_pdf("\n".join(plain))
+
+    buffer = io.BytesIO()
+    page_width, page_height = letter
+    margin = 50
+
+    def footer(canvas: Any, document: Any) -> None:
+        canvas.saveState()
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(colors.HexColor("#667085"))
+        canvas.drawString(margin, 28, "PyBI Studio report")
+        canvas.drawRightString(page_width - margin, 28, f"Page {document.page}")
+        canvas.restoreState()
+
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=letter,
+        leftMargin=margin,
+        rightMargin=margin,
+        topMargin=55,
+        bottomMargin=50,
+        title=config.title or "Report",
+        author=config.author or "PyBI Studio",
+        pageCompression=0,
+    )
+    base = getSampleStyleSheet()
+    styles = {
+        "title": ParagraphStyle(
+            "ReportTitle",
+            parent=base["Title"],
+            fontSize=22,
+            leading=26,
+            textColor=colors.HexColor("#1F3A5F"),
+            alignment=TA_LEFT,
+            spaceAfter=8,
+        ),
+        "subtitle": ParagraphStyle(
+            "ReportSubtitle",
+            parent=base["Normal"],
+            fontSize=12,
+            leading=16,
+            textColor=colors.HexColor("#667085"),
+            spaceAfter=4,
+        ),
+        "meta": ParagraphStyle(
+            "ReportMeta",
+            parent=base["Normal"],
+            fontSize=8.5,
+            leading=12,
+            textColor=colors.HexColor("#667085"),
+            spaceAfter=3,
+        ),
+        "heading": ParagraphStyle(
+            "ReportHeading",
+            parent=base["Heading2"],
+            fontSize=14,
+            leading=18,
+            textColor=colors.HexColor("#1F3A5F"),
+            spaceBefore=12,
+            spaceAfter=6,
+        ),
+        "heading3": ParagraphStyle(
+            "ReportHeading3",
+            parent=base["Heading3"],
+            fontSize=11,
+            leading=14,
+            textColor=colors.HexColor("#1F3A5F"),
+            spaceBefore=8,
+            spaceAfter=4,
+        ),
+        "text": ParagraphStyle(
+            "ReportText",
+            parent=base["BodyText"],
+            fontSize=9,
+            leading=12.5,
+            spaceAfter=5,
+        ),
+        "warning": ParagraphStyle(
+            "ReportWarning",
+            parent=base["BodyText"],
+            fontSize=9,
+            leading=12.5,
+            textColor=colors.HexColor("#8A5A00"),
+            spaceAfter=5,
+        ),
+    }
+
+    flow: list[Any] = []
+    for block in blocks:
+        kind = block.get("kind")
+        if kind in {"title", "subtitle", "meta", "heading", "heading3", "text", "warning"}:
+            flow.append(Paragraph(_pdf_text(str(block.get("text", ""))), styles[kind]))
+        elif kind == "spacer":
+            flow.append(Spacer(1, float(block.get("height", 6))))
+        elif kind == "table":
+            headers = [_csv_cell(item) for item in block.get("headers", ())]
+            rows = [
+                [_csv_cell(cell) for cell in row] for row in block.get("rows", ())
+            ]
+            if not headers or not rows:
+                continue
+            data = [headers, *rows]
+            table = Table(data, repeatRows=1, hAlign="LEFT")
+            table.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EEF3FA")),
+                        ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#1F3A5F")),
+                        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                        ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+                        ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                        ("LEADING", (0, 0), (-1, -1), 9.5),
+                        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                        ("TOPPADDING", (0, 0), (-1, -1), 3),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                    ]
+                )
+            )
+            flow.append(table)
+            flow.append(Spacer(1, 8))
+        elif kind == "image":
+            raw = block.get("data")
+            if isinstance(raw, (bytes, bytearray)) and raw:
+                image = Image(io.BytesIO(bytes(raw)))
+                max_width = page_width - 2 * margin
+                image.drawWidth = min(max_width, float(image.drawWidth or max_width))
+                ratio = float(image.drawHeight) / max(float(image.drawWidth), 1.0)
+                image.drawHeight = image.drawWidth * ratio
+                flow.append(image)
+                flow.append(Spacer(1, 10))
+
+    document.build(flow, onFirstPage=footer, onLaterPages=footer)
+    return buffer.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Minimal dependency-free PDF writer (fallback)
 # ---------------------------------------------------------------------------
 
 
@@ -615,11 +1447,7 @@ def _pdf_lines(text: str, width: int = 96) -> list[str]:
 
 
 def text_to_pdf(text: str) -> bytes:
-    """Create a small valid PDF (Helvetica, letter pages) from plain text.
-
-    This deliberately avoids a third-party dependency. It is a print-friendly
-    fallback; the HTML report remains the rich, chart-bearing artefact.
-    """
+    """Create a small valid PDF (Helvetica, letter pages) from plain text."""
 
     lines = _pdf_lines(text)
     lines_per_page = 50

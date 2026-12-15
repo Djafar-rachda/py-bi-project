@@ -40,8 +40,6 @@ from pybi.services.exploration_service import (
     DESCENDING_LABEL,
     EXPORT_VISIBLE_KEY,
     FILTER_RULES_KEY,
-    MISSING_COLUMNS_KEY,
-    NOT_MISSING_COLUMNS_KEY,
     NO_SORT_LABEL,
     PAGE_KEY,
     PAGE_SIZE_KEY,
@@ -56,18 +54,12 @@ from pybi.services.exploration_service import (
     FilterRule,
     available_sources,
     build_explorer_export,
-    categorical_key,
-    categorical_options,
-    categorical_search_key,
     column_groups,
     current_source_signature,
-    datetime_key,
     ensure_exploration_state,
     explore_dataframe,
     get_config_from_state,
     get_exploration_source,
-    numeric_max_key,
-    numeric_min_key,
     reset_exploration_filters,
     resolve_source_choice,
     rule_conditions_for_group,
@@ -109,19 +101,6 @@ def _set_key(key: str, value: Any) -> None:
     """Set one widget value from a button callback."""
 
     st.session_state[key] = value
-
-
-def _clear_applied_filter(reset: tuple[tuple[str, Any], ...]) -> None:
-    """Clear one active filter and return to the first page.
-
-    ``reset`` pairs are produced by the service so each filter type clears the
-    widget values that created it (a whole column range, one saturated column,
-    or one column in the missing-value lists).
-    """
-
-    for key, value in reset:
-        st.session_state[key] = value
-    st.session_state[PAGE_KEY] = 1
 
 
 def _reset_filters(dataframe: Any, schema: Any) -> None:
@@ -201,20 +180,6 @@ def _render_search_and_view_controls(
             )
 
 
-def _clear_applied_filter(pairs: tuple[tuple[str, Any], ...]) -> None:
-    """Clear one active filter and restart the table at the first page."""
-    for key, value in pairs:
-        if key == "explorer_filter_rules_remove":
-            rules = [_coerce_rule(item) for item in (st.session_state.get(FILTER_RULES_KEY) or [])]
-            idx = int(value)
-            if 0 <= idx < len(rules):
-                rules.pop(idx)
-                st.session_state[FILTER_RULES_KEY] = rules
-        else:
-            st.session_state[key] = value
-    st.session_state[PAGE_KEY] = 1
-
-
 CONDITION_LABELS = {
     COND_EQUALS: "Equals",
     COND_NOT_EQUALS: "Does not equal",
@@ -239,12 +204,18 @@ def _default_condition(group: str) -> str:
     return options[0] if options else COND_EQUALS
 
 
-def _coerce_rule(raw: Any) -> dict[str, Any]:
+def _coerce_rule(raw: Any, fallback_id: int = 0) -> dict[str, Any]:
     if isinstance(raw, dict):
-        return {"column": str(raw.get("column", "") or ""), "condition": str(raw.get("condition", "") or ""), "value": raw.get("value"), "value2": raw.get("value2")}
+        return {
+            "id": raw.get("id", fallback_id),
+            "column": str(raw.get("column", "") or ""),
+            "condition": str(raw.get("condition", "") or ""),
+            "value": raw.get("value"),
+            "value2": raw.get("value2"),
+        }
     if isinstance(raw, FilterRule):
-        return {"column": raw.column, "condition": raw.condition, "value": raw.value, "value2": raw.value2}
-    return {"column": "", "condition": "", "value": None, "value2": None}
+        return {"id": fallback_id, "column": raw.column, "condition": raw.condition, "value": raw.value, "value2": raw.value2}
+    return {"id": fallback_id, "column": "", "condition": "", "value": None, "value2": None}
 
 
 def _group_for_column_ui(column: str, groups: dict[str, tuple[str, ...]]) -> str:
@@ -276,7 +247,7 @@ def _safe_date(value: Any):
 
 
 def _set_rule_values(index: int, value: Any, value2: Any) -> None:
-    rules = [_coerce_rule(item) for item in (st.session_state.get(FILTER_RULES_KEY) or [])]
+    rules = [_coerce_rule(item, i) for i, item in enumerate(st.session_state.get(FILTER_RULES_KEY) or [])]
     if index < 0 or index >= len(rules):
         return
     if hasattr(value, "isoformat") and not isinstance(value, str):
@@ -294,9 +265,10 @@ def _set_rule_values(index: int, value: Any, value2: Any) -> None:
         rules[index]["value2"] = value2
         st.session_state[FILTER_RULES_KEY] = rules
         st.session_state[PAGE_KEY] = 1
+        st.rerun()
 
 
-def _render_rule_value_input(dataframe: Any, column: str, group: str, condition: str, index: int, rule: dict[str, Any]) -> None:
+def _render_rule_value_input(dataframe: Any, column: str, group: str, condition: str, index: int, key_suffix: Any, rule: dict[str, Any]) -> None:
     if condition in {COND_IS_MISSING, COND_IS_NOT_MISSING}:
         st.caption("No value needed")
         return
@@ -305,30 +277,30 @@ def _render_rule_value_input(dataframe: Any, column: str, group: str, condition:
         if condition == COND_BETWEEN:
             v1, v2 = st.columns(2)
             with v1:
-                val1 = st.number_input("Min", value=_safe_float(rule.get("value")), key=f"explorer_rule_v1_{index}", label_visibility="collapsed")
+                val1 = st.number_input("Min", value=_safe_float(rule.get("value")), key=f"explorer_rule_v1_{key_suffix}", label_visibility="collapsed")
             with v2:
-                val2 = st.number_input("Max", value=_safe_float(rule.get("value2")), key=f"explorer_rule_v2_{index}", label_visibility="collapsed")
+                val2 = st.number_input("Max", value=_safe_float(rule.get("value2")), key=f"explorer_rule_v2_{key_suffix}", label_visibility="collapsed")
             _set_rule_values(index, val1, val2)
         else:
-            val = st.number_input("Value", value=_safe_float(rule.get("value")), key=f"explorer_rule_v_{index}", label_visibility="collapsed")
+            val = st.number_input("Value", value=_safe_float(rule.get("value")), key=f"explorer_rule_v_{key_suffix}", label_visibility="collapsed")
             _set_rule_values(index, val, None)
         return
     if group == "datetime":
         if condition == COND_BETWEEN:
             v1, v2 = st.columns(2)
             with v1:
-                val1 = st.date_input("From", value=_safe_date(rule.get("value")), key=f"explorer_rule_d1_{index}", label_visibility="collapsed")
+                val1 = st.date_input("From", value=_safe_date(rule.get("value")), key=f"explorer_rule_d1_{key_suffix}", label_visibility="collapsed")
             with v2:
-                val2 = st.date_input("To", value=_safe_date(rule.get("value2")), key=f"explorer_rule_d2_{index}", label_visibility="collapsed")
+                val2 = st.date_input("To", value=_safe_date(rule.get("value2")), key=f"explorer_rule_d2_{key_suffix}", label_visibility="collapsed")
             _set_rule_values(index, val1, val2)
         else:
-            val = st.date_input("Date", value=_safe_date(rule.get("value")), key=f"explorer_rule_d_{index}", label_visibility="collapsed")
+            val = st.date_input("Date", value=_safe_date(rule.get("value")), key=f"explorer_rule_d_{key_suffix}", label_visibility="collapsed")
             _set_rule_values(index, val, None)
         return
     if condition == COND_IS_ONE_OF:
         options = [str(v) for v in unique_values(series)] if series is not None else []
         current = [str(v) for v in (rule.get("value") or []) if str(v) in options]
-        val = st.multiselect("Values", options=options, default=current, key=f"explorer_rule_ms_{index}", label_visibility="collapsed")
+        val = st.multiselect("Values", options=options, default=current, key=f"explorer_rule_ms_{key_suffix}", label_visibility="collapsed")
         _set_rule_values(index, val, None)
     elif condition in {COND_EQUALS, COND_NOT_EQUALS}:
         options = [str(v) for v in unique_values(series)] if series is not None else []
@@ -336,12 +308,12 @@ def _render_rule_value_input(dataframe: Any, column: str, group: str, condition:
         if options:
             if current not in options:
                 current = options[0]
-            val = st.selectbox("Value", options=options, index=options.index(current), key=f"explorer_rule_sel_{index}", label_visibility="collapsed")
+            val = st.selectbox("Value", options=options, index=options.index(current), key=f"explorer_rule_sel_{key_suffix}", label_visibility="collapsed")
         else:
-            val = st.text_input("Value", value=str(rule.get("value") or ""), key=f"explorer_rule_txt_{index}", label_visibility="collapsed")
+            val = st.text_input("Value", value=str(rule.get("value") or ""), key=f"explorer_rule_txt_{key_suffix}", label_visibility="collapsed")
         _set_rule_values(index, val, None)
     else:
-        val = st.text_input("Value", value=str(rule.get("value") or ""), key=f"explorer_rule_contains_{index}", label_visibility="collapsed")
+        val = st.text_input("Value", value=str(rule.get("value") or ""), key=f"explorer_rule_contains_{key_suffix}", label_visibility="collapsed")
         _set_rule_values(index, val, None)
 
 
@@ -353,7 +325,7 @@ def _render_filter_builder(dataframe: Any, schema: Any) -> None:
         st.caption("No columns available for filtering.")
         return
 
-    rules = [_coerce_rule(item) for item in (st.session_state.get(FILTER_RULES_KEY) or [])]
+    rules = [_coerce_rule(item, index) for index, item in enumerate(st.session_state.get(FILTER_RULES_KEY) or [])]
     st.session_state[FILTER_RULES_KEY] = rules
 
     add_col, clear_col, _spacer = st.columns([1, 1, 3])
@@ -361,7 +333,8 @@ def _render_filter_builder(dataframe: Any, schema: Any) -> None:
         if st.button("Add filter", key="explorer_add_filter"):
             first_col = columns[0]
             group = _group_for_column_ui(first_col, groups)
-            rules.append({"column": first_col, "condition": _default_condition(group), "value": None, "value2": None})
+            next_id = max([int(rule.get("id", 0)) for rule in rules], default=-1) + 1
+            rules.append({"id": next_id, "column": first_col, "condition": _default_condition(group), "value": None, "value2": None})
             st.session_state[FILTER_RULES_KEY] = rules
             st.session_state[PAGE_KEY] = 1
             st.rerun()
@@ -376,7 +349,8 @@ def _render_filter_builder(dataframe: Any, schema: Any) -> None:
         return
 
     for index in range(len(rules)):
-        rule = _coerce_rule(rules[index])
+        rule = _coerce_rule(rules[index], index)
+        key_suffix = rule.get("id", index)
         column = rule.get("column") if rule.get("column") in columns else columns[0]
         group = _group_for_column_ui(column, groups)
         conditions = list(rule_conditions_for_group(group))
@@ -384,12 +358,12 @@ def _render_filter_builder(dataframe: Any, schema: Any) -> None:
         with st.container(border=True):
             c1, c2, c3, c4 = st.columns([2.2, 2.0, 3.2, 0.8])
             with c1:
-                new_column = st.selectbox("Column", options=columns, index=columns.index(column), key=f"explorer_rule_col_{index}", label_visibility="collapsed")
+                new_column = st.selectbox("Column", options=columns, index=columns.index(column), key=f"explorer_rule_col_{key_suffix}", label_visibility="collapsed")
             with c2:
                 new_group = _group_for_column_ui(new_column, groups)
                 new_conditions = list(rule_conditions_for_group(new_group))
                 new_condition_default = condition if condition in new_conditions else _default_condition(new_group)
-                new_condition = st.selectbox("Condition", options=new_conditions, index=new_conditions.index(new_condition_default), format_func=_rule_label_ui, key=f"explorer_rule_cond_{index}", label_visibility="collapsed")
+                new_condition = st.selectbox("Condition", options=new_conditions, index=new_conditions.index(new_condition_default), format_func=_rule_label_ui, key=f"explorer_rule_cond_{key_suffix}", label_visibility="collapsed")
 
             changed = False
             if rules[index].get("column") != new_column:
@@ -417,9 +391,9 @@ def _render_filter_builder(dataframe: Any, schema: Any) -> None:
             group = _group_for_column_ui(column, groups)
             condition = str(rule.get("condition") or _default_condition(group))
             with c3:
-                _render_rule_value_input(dataframe, column, group, condition, index, rule)
+                _render_rule_value_input(dataframe, column, group, condition, index, key_suffix, rule)
             with c4:
-                if st.button("✕", key=f"explorer_rule_remove_{index}", help="Remove filter"):
+                if st.button("✕", key=f"explorer_rule_remove_{key_suffix}", help="Remove filter"):
                     rules.pop(index)
                     st.session_state[FILTER_RULES_KEY] = rules
                     st.session_state[PAGE_KEY] = 1
@@ -438,26 +412,6 @@ def _render_active_filters(result: Any) -> None:
         )
         for item in summaries:
             st.caption(f"• {item.label}")
-
-
-def _render_active_filters(result: Any) -> None:
-    """Show a readable summary of each active filter with a clear action."""
-
-    if not result.filter_summaries:
-        return
-    render_section_header("Active filters", "Clear any filter individually")
-    for index, item in enumerate(result.filter_summaries):
-        label_column, action_column = st.columns([5, 1])
-        with label_column:
-            st.caption(item.label)
-        with action_column:
-            st.button(
-                "Clear",
-                key=f"explorer_clear_filter::{index}",
-                on_click=_clear_applied_filter,
-                args=(item.reset,),
-                help="Removes only this filter; other filters stay active.",
-            )
 
 
 def _format_summary_value(value: Any) -> str:
@@ -603,6 +557,15 @@ def _export_view_key(
         tuple(sorted(config.categorical_filters.items())),
         tuple(sorted(config.numeric_filters.items())),
         tuple(sorted(config.datetime_filters.items())),
+        tuple(
+            (
+                rule.column,
+                rule.condition,
+                repr(rule.value),
+                repr(rule.value2),
+            )
+            for rule in config.filter_rules
+        ),
         config.missing_columns,
         config.not_missing_columns,
         config.sort_column,
@@ -754,7 +717,9 @@ def render_explorer_page() -> None:
     columns = tuple(str(column) for column in dataframe.columns)
     _render_search_and_view_controls(columns, dataframe, schema)
 
-    rules_count = len([r for r in (st.session_state.get(FILTER_RULES_KEY) or []) if isinstance(r, dict) and (r.get('column') or r.get('condition'))])
+    rules_count = sum(
+        1 for item in result.filter_summaries if getattr(item, "kind", "") == "rule"
+    )
     filter_label = f"Filters ({rules_count} active)" if rules_count else "Filters"
     with st.expander(filter_label, expanded=False):
         _render_filter_builder(dataframe, schema)

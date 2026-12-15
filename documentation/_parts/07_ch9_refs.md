@@ -63,7 +63,7 @@ Three questions are likely in the oral defence, and the log should make them ans
 
 **"What did the AI actually write?"** The honest answer is a distribution: some modules were drafted with assistance, some were substantially rewritten, and some were written directly. The log's `files_touched` and `outcome` fields make this concrete. The candidate should be able to open any listed file and explain its logic.
 
-**"How did you verify it?"** The `verification` field must contain a command and an observed result, not "it looked right". The 583-case suite and the compile check are the global evidence; individual records should point to the targeted subset that was run at the time.
+**"How did you verify it?"** The `verification` field must contain a command and an observed result, not "it looked right". The 608-case suite and the compile check are the global evidence; individual records should point to the targeted subset that was run at the time.
 
 **"What did you reject, and why?"** Rejected proposals are the strongest evidence of judgement. A log that records only accepted changes looks like a transcript; a log that records a rejected design (for example, fitting preprocessing before the split because it was simpler) demonstrates that the developer understood the trade-off.
 
@@ -78,9 +78,9 @@ Table 34 evaluates the six objectives of Chapter 1 against the implemented evide
 | O1 Generic import and profiling | Achieved | CSV/XLSX loader, encodings, delimiter sniffing, fingerprint, schema, profile, warnings | First worksheet only; in-memory loading |
 | O2 Conservative type detection | Achieved | Ordered heuristics, confidence, reason, identifier protection | Heuristic, not semantic; user override required in ambiguous cases |
 | O3 Auditable cleaning | Achieved | Eight operations, atomic validation, preview, before/after summary, history, reset, export | No per-operation undo; no key-based dedupe |
-| O4 Reliable BI outputs | Achieved | Explorer, eight chart families, multi-chart workspace, KPI dashboard, report builder, exports | No cross-filtering; charts export as HTML only; PDF report is textual |
-| O5 Complete supervised ML workflow | Achieved | Six estimators, three splits, leakage-safe pipeline, CV, tuning, metrics, diagnostics, comparison, save/load, prediction | No regularised regression, no resampling, small tuning grids |
-| O6 Quality and genericity | Achieved | 583 passing cases, compile check, three domains, edge cases, large files | No formal verification; limited browser E2E; single platform |
+| O4 Reliable BI outputs | Achieved | Explorer, eight chart families, multi-chart workspace, automatically included dashboard charts, automatic editable reports, HTML/charted-PDF exports | No cross-filtering; standalone chart image export is not offered; report edits are session-bound |
+| O5 Complete supervised ML workflow | Achieved | Six estimators, service-level split strategies, automatic training defaults, leakage-safe pipeline, CV, metrics, diagnostics, comparison, save/load, prediction | No regularised regression, no resampling; the UI does not expose split or tuning controls |
+| O6 Quality and genericity | Achieved | 608 passing cases, compile check, three domains, edge cases, large files, manual browser walkthrough | No formal verification; no automated browser regression suite; single platform |
 
 The table is deliberately not a list of unqualified successes. Each "achieved" row is paired with a remaining gap, because the value of the evaluation depends on the precision of its limits.
 
@@ -100,9 +100,9 @@ Machine-learning systems carry hidden technical debt that extends well beyond th
 | Duplicates | Whole-row only | Key-based dedupe requires a business rule; out of scope |
 | Persistence | Dataset is session-only | Configurations can be saved; the dataset is re-imported |
 | Visualization | 5,000-point and 200-category display caps | Warning states the truncation; filters and aggregation remain exact |
-| Visualization | No image export | Interactive HTML is the deliverable; the report PDF is textual |
+| Visualization | No standalone image export | Interactive HTML is the deliverable; report PDFs embed internally rendered chart images |
 | Dashboard | No cross-filtering or drill-down | Shared global filters keep tiles consistent |
-| Report | PDF contains chart data, not chart images | Dependency-free PDF; HTML is the visual report |
+| Report | Edits are session-bound and collection rebuilds on state changes | HTML/PDF are regenerated from current state; no report-file load/save controls are exposed |
 | ML | Supervised only; one regression model | Scope decision; the classification catalogue is broader |
 | ML | Semantic leakage cannot be detected automatically | Documented protocol; illustrative runs show the risk |
 | ML | Joblib bundles are not a security boundary | Load only trusted files; type validation is not sandboxing |
@@ -116,7 +116,7 @@ The second priority is **richer regression**: regularised linear models, gradien
 
 The third priority is **stronger persistence**: saving a project together with a content hash and a column mapping, so that reopening against a renamed or reordered schema is explicit rather than name-based. This would build on the existing fingerprint and project modules without changing the analysis core.
 
-Further work includes multi-sheet Excel selection, per-operation undo, key-based deduplication with a user-selected key and survivor rule, cross-filtering in dashboards, image export for charts, and a browser-based end-to-end test layer. None of these is required to validate the current design; each addresses a limitation that is already documented.
+Further work includes multi-sheet Excel selection, per-operation undo, key-based deduplication with a user-selected key and survivor rule, cross-filtering in dashboards, standalone chart image export, persisted report edits with explicit load/save controls, and an automated browser-based end-to-end test layer. None of these is required to validate the current design; each addresses a limitation that is already documented.
 
 ## 9.9 Conclusion
 
@@ -124,7 +124,7 @@ PyBI Studio demonstrates that a generic analytical workflow can be both useful a
 
 The reliability argument rests on four properties: the source data is never mutated, operations are validated and previewed before they are applied, every dataset is fingerprinted and every dependent result is invalidated on replacement, and failures are returned as explicit results rather than hidden behind defaults. The machine-learning argument rests on a strict boundary between training and test data, task-appropriate metrics, diagnostic figures and honest warnings when a computation is capped, skipped or statistically meaningless.
 
-The evidence is reproducible: 583 passing tests, a successful byte-compilation, a multi-domain dataset portfolio, and five genuine model runs whose limitations are analysed rather than celebrated. The report has also stated what the system does not do. That boundary — session-only data, heuristic typing, whole-row deduplication, supervised learning only, a textual PDF report — is part of the contribution, because a tool that knows its limits can be trusted within them.
+The evidence is reproducible: 608 passing tests, a successful byte-compilation, a multi-domain dataset portfolio, and five genuine model runs whose limitations are analysed rather than celebrated. The report has also stated what the system does not do. That boundary — session-only data, heuristic typing, whole-row deduplication, supervised learning only, session-bound report edits — is part of the contribution, because a tool that knows its limits can be trusted within them.
 
 The most important lesson is architectural rather than statistical. Separating a testable core from a reactive interface, modelling expected failures as values, and treating state invalidation as a first-class concern made it possible to add seven analytical workspaces without losing control of correctness. That lesson generalises beyond this application: reliability in data software is mostly the discipline of making silent failure impossible.
 

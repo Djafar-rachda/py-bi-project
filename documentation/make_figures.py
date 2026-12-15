@@ -168,7 +168,7 @@ def figure_dataflow():
     consumers = [
         ("Visualization workspace", "8 chart types · independent\ncharts · HTML / JSON export", 3.0, 25.0, 23.0),
         ("Dashboard & KPIs", "KPI cards · date analysis\n· shared filters · HTML", 28.5, 25.0, 21.0),
-        ("Report Builder", "sections · templates\n· HTML + PDF", 52.0, 25.0, 20.0),
+        ("Report Builder", "auto-collected sections\n· editable notes · HTML + PDF", 52.0, 25.0, 20.0),
         ("ML Studio", "supervised models · metrics\n· diagnostics · joblib", 74.5, 25.0, 22.5),
     ]
     for title, sub, x, y, w2 in consumers:
@@ -213,9 +213,9 @@ def figure_ml_workflow():
             fontsize=8.3, color=MUTED, va="top")
 
     left = [
-        ("1  Configure", "target · task (classification /\nregression) · features · model · split", 5.0, 80.0, 42.0, 10.4),
+        ("1  Configure", "target · task (classification /\nregression) · features · model", 5.0, 80.0, 42.0, 10.4),
         ("2  Validate", "≥ 20 valid rows · 5–50 % test size\n· class limits · no target leakage", 5.0, 65.5, 42.0, 10.4),
-        ("3  Split", "random · stratified · chronological\n(fixed random_state = 42)", 5.0, 51.0, 42.0, 10.4),
+        ("3  Auto-configure split", "stratified / random by default\n(date-aware chronological available; seed 42)", 5.0, 51.0, 42.0, 10.4),
         ("6  Evaluate", "accuracy · balanced accuracy · weighted\nP/R/F1 · ROC-AUC · MAE/MSE/RMSE/R²", 5.0, 24.0, 42.0, 11.4),
         ("7  Explain / export", "confusion matrix · ROC · residuals\n· importances · joblib bundle", 5.0, 9.0, 42.0, 10.4),
     ]
@@ -314,13 +314,13 @@ def figure_usecase():
 def figure_tests():
     groups = [
         ("Cleaning & missing-value plans", 103),
-        ("Exploration & filters", 87),
+        ("Exploration & filters", 97),
         ("Import, typing & dataset state", 50),
         ("Machine learning", 42),
         ("Profiling & imperfect data", 41),
-        ("UI, i18n & design system", 40),
-        ("Visualization & workspace", 39),
-        ("Dashboard & report", 34),
+        ("UI, i18n & design system", 42),
+        ("Visualization & workspace", 40),
+        ("Dashboard & report", 46),
         ("Projects & persistence", 33),
         ("Genericity & synthetic data", 12),
     ]
@@ -332,7 +332,7 @@ def figure_tests():
     for bar, value in zip(bars, values):
         ax.text(value + 1.5, bar.get_y() + bar.get_height() / 2, str(value),
                 va="center", fontsize=8.6, color=NAVY, fontweight="bold")
-    ax.set_xlabel("Test functions (481 total; 583 parametrised cases)", fontsize=8.8, color=MUTED)
+    ax.set_xlabel("Test functions (506 total; 608 parametrised cases)", fontsize=8.8, color=MUTED)
     ax.set_xlim(0, 116)
     ax.set_title("Test functions by functional area", fontsize=12, fontweight="bold", color=NAVY, loc="left", pad=10)
     ax.tick_params(axis="y", labelsize=8.6, colors=NAVY)
